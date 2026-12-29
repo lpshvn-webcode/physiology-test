@@ -33,9 +33,6 @@ button:focus-visible{outline:3px solid var(--s1);outline-offset:2px}
 .sec i{flex:none;width:24px;height:24px;border-radius:8px;border:2px solid var(--c);display:grid;place-items:center;font-style:normal;font-size:15px;color:transparent}
 .sec[aria-pressed=true] i{background:var(--c);color:var(--card)}
 .sec span{flex:1}.sec small{color:var(--mute);font-size:14px;font-variant-numeric:tabular-nums}
-.cnt{display:grid;grid-template-columns:repeat(4,1fr);gap:8px}
-.cnt button{background:var(--card);border-radius:14px;min-height:50px;font-weight:600}
-.cnt [aria-pressed=true]{background:var(--btn);color:var(--btn-ink)}
 .modes{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .mode{display:flex;flex-direction:column;text-align:left;background:var(--card);border:2px solid transparent;border-radius:20px;padding:14px;transition:border-color .2s}
 .mode[aria-pressed=true]{border-color:var(--btn)}
@@ -48,7 +45,6 @@ button:focus-visible{outline:3px solid var(--s1);outline-offset:2px}
 .main,.second{width:100%;min-height:56px;border-radius:16px;font-weight:650;padding:10px 16px}
 .main{background:var(--btn);color:var(--btn-ink)}
 .second{background:var(--card);margin-top:10px}
-.main:disabled{opacity:.4;cursor:default}
 .foot{position:fixed;inset:auto 0 0;background:var(--bg);border-top:1px solid var(--line);padding:12px 16px calc(12px + env(safe-area-inset-bottom))}
 .foot div{max-width:588px;margin:0 auto}
 .top{display:flex;align-items:center;gap:12px;margin-bottom:18px;font-variant-numeric:tabular-nums}
@@ -82,9 +78,14 @@ const byId = Object.fromEntries(questions.map(q => [q.id, q]))
 const KEY = 'physiology-test-v1'
 const app = document.getElementById('app')
 
-// late: показывать ответы только в конце теста
-// done: id → true (последний ответ верный) / false (ошибка); test — незаконченный тест
-let st = { done: {}, history: [], secs: [0, 1, 2], count: 25, late: false, test: null }
+// Три теста по порядку вопросов из файла
+const PARTS = [[1, 100], [101, 200], [201, 241]]
+const inPart = i => questions.filter(q => q.id >= PARTS[i][0] && q.id <= PARTS[i][1])
+
+// late: показывать ответы только в конце теста; part — выбранный тест
+// done: id → true (последний ответ верный) / false (ошибка)
+// tests: незаконченные тесты, у каждой части свой ('fix' — повтор ошибок); cur — какой открыт
+let st = { done: {}, history: [], part: 0, late: false, tests: {}, cur: null }
 try { st = { ...st, ...JSON.parse(localStorage.getItem(KEY)) } } catch {}
 const save = () => { try { localStorage.setItem(KEY, JSON.stringify(st)) } catch {} }
 
@@ -100,80 +101,69 @@ const plural = (n, a, b, c) => n % 10 === 1 && n % 100 !== 11 ? a : n % 10 > 1 &
 const show = html => { app.innerHTML = html; scrollTo(0, 0) }
 const on = (sel, fn) => app.querySelectorAll(sel).forEach(el => el.onclick = () => fn(el))
 
-function start(list) {
-  st.test = { late: st.late, items: shuffle(list).map(q => ({ id: q.id, order: shuffle(q.o.map((_, i) => i)), pick: null })), pos: 0 }
-  save(); question()
+function start(key, list) {
+  st.tests[key] = { items: list.map(q => ({ id: q.id, order: shuffle(q.o.map((_, i) => i)), pick: null })), pos: 0 }
+  resume(key)
 }
-
-function startNew() {
-  const pool = shuffle(questions.filter(q => st.secs.includes(q.s)))
-  // сначала те, что ещё не попадались: так за несколько тестов пройдутся все
-  pool.sort((a, b) => (a.id in st.done) - (b.id in st.done))
-  start(st.count ? pool.slice(0, st.count) : pool)
-}
+const resume = key => { st.cur = key; save(); question() }
 
 function home() {
-  const seen = Object.keys(st.done).length, err = mistakes().length, t = st.test
-  const pool = questions.filter(q => st.secs.includes(q.s)).length
-  const n = st.count ? Math.min(st.count, pool) : pool
+  const seen = Object.keys(st.done).length, err = mistakes().length, t = st.tests[st.part], n = inPart(st.part).length
   show(`<h1>Физиология</h1><p class="sub">Экзамен, 2 курс ОМ. ${questions.length} ${plural(questions.length, 'вопрос', 'вопроса', 'вопросов')}</p>
   <div class="stats"><div class="card"><b>${seen}</b><span>из ${questions.length} пройдено</span></div>
   <div class="card"><b>${err}</b><span>${plural(err, 'ошибка', 'ошибки', 'ошибок')} на повтор</span></div></div>
   ${st.history.length ? `<p class="sub">Последние тесты: ${st.history.slice(-5).map(p => p + '%').join(', ')}</p>` : ''}
-  ${t ? `<button class="second" id="resume">Продолжить тест: вопрос ${t.pos + 1} из ${t.items.length}</button>` : ''}
   ${err ? `<button class="second" id="fix">Повторить ошибки (${err})</button>` : ''}
-  <h3>Разделы</h3>
-  ${sections.map((s, i) => {
-    const qs = questions.filter(q => q.s === i)
-    return `<button class="sec" style="--c:var(--s${i})" data-s="${i}" aria-pressed="${st.secs.includes(i)}"><i>✓</i><span>${s}</span><small>${qs.filter(q => st.done[q.id]).length} / ${qs.length}</small></button>`
+  <h3>Выбери тест</h3>
+  ${PARTS.map(([from, to], i) => {
+    const qs = inPart(i), u = st.tests[i]
+    return `<button class="sec" style="--c:var(--s${i})" data-p="${i}" aria-pressed="${st.part === i}"><i>✓</i><span>Тест ${i + 1}<br><small>Вопросы ${from}–${to}${u ? `, остановка на ${u.items[u.pos].id}` : ''}</small></span><small>${qs.filter(q => st.done[q.id]).length} / ${qs.length}</small></button>`
   }).join('')}
   <p class="sub" style="font-size:15px">Справа: сколько вопросов отвечено верно</p>
-  <h3>Сколько вопросов</h3>
-  <div class="cnt">${[10, 25, 50, 0].map(c => `<button data-c="${c}" aria-pressed="${st.count === c}">${c || 'Все'}</button>`).join('')}</div>
   <h3>Когда показывать ответы</h3>
   <div class="modes">
     <button class="mode" data-late="" aria-pressed="${!st.late}"><span class="demo" aria-hidden="true"><i class="no">✕</i><i class="ok">✓</i><i></i></span><b>Сразу</b><small>Верный ответ виден после каждого вопроса</small></button>
     <button class="mode" data-late="1" aria-pressed="${st.late}"><span class="demo" aria-hidden="true"><i></i><i class="sel"></i><i></i></span><b>В конце</b><small>Как на экзамене: разбор после всего теста</small></button>
   </div>
-  <div class="foot"><div><button class="main" id="go" ${n ? '' : 'disabled'}>${n ? `Начать тест: ${n} ${plural(n, 'вопрос', 'вопроса', 'вопросов')}` : 'Выбери хотя бы один раздел'}</button></div></div>`)
+  ${t ? `<button class="second" id="again" style="margin-top:20px">Начать тест ${st.part + 1} заново</button>` : ''}
+  <div class="foot"><div><button class="main" id="go">${t ? `Продолжить тест ${st.part + 1}: вопрос ${t.items[t.pos].id}` : `Начать тест ${st.part + 1}: ${n} ${plural(n, 'вопрос', 'вопроса', 'вопросов')}`}</button></div></div>`)
   const redraw = () => { const y = scrollY; save(); home(); scrollTo(0, y) }
-  on('[data-s]', el => { const i = +el.dataset.s; st.secs = st.secs.includes(i) ? st.secs.filter(x => x !== i) : [...st.secs, i]; redraw() })
-  on('[data-c]', el => { st.count = +el.dataset.c; redraw() })
+  on('[data-p]', el => { st.part = +el.dataset.p; redraw() })
   on('[data-late]', el => { st.late = !!el.dataset.late; redraw() })
-  on('#go', startNew)
-  on('#fix', () => start(mistakes()))
-  on('#resume', question)
+  on('#go', () => t ? resume(st.part) : start(st.part, inPart(st.part)))
+  on('#again', () => start(st.part, inPart(st.part)))
+  on('#fix', () => start('fix', mistakes()))
 }
 
 function question() {
-  const t = st.test, it = t.items[t.pos], q = byId[it.id], answered = it.pick !== null, last = t.pos === t.items.length - 1
+  const t = st.tests[st.cur], late = st.late, it = t.items[t.pos], q = byId[it.id], answered = it.pick !== null, last = t.pos === t.items.length - 1
   show(`<div class="top"><button id="home" aria-label="На главную">←</button><div class="bar"><i style="width:${(t.pos + answered) / t.items.length * 100}%"></i></div><span>${t.pos + 1} / ${t.items.length}</span></div>
-  <p class="tag" style="--c:var(--s${q.s})">${sections[q.s]}</p><h2>${esc(q.q)}</h2>
+  <p class="tag" style="--c:var(--s${q.s})">№${q.id}. ${sections[q.s]}</p><h2>${esc(q.q)}</h2>
   <div class="opts">${it.order.map(i => {
-    const c = !answered ? '' : t.late ? (i === it.pick ? 'sel' : '') : i === q.a || (i === it.pick && right(q, i)) ? 'ok' : i === it.pick ? 'no' : ''
-    return `<button class="opt ${c}" data-i="${i}" ${t.late ? `aria-pressed="${i === it.pick}"` : ''} ${answered && !t.late ? 'disabled' : ''}><span>${esc(q.o[i])}</span>${c && !t.late ? `<em>${c === 'ok' ? '✓' : '✕'}</em>` : ''}</button>`
+    const c = !answered ? '' : late ? (i === it.pick ? 'sel' : '') : i === q.a || (i === it.pick && right(q, i)) ? 'ok' : i === it.pick ? 'no' : ''
+    return `<button class="opt ${c}" data-i="${i}" ${late ? `aria-pressed="${i === it.pick}"` : ''} ${answered && !late ? 'disabled' : ''}><span>${esc(q.o[i])}</span>${c && !late ? `<em>${c === 'ok' ? '✓' : '✕'}</em>` : ''}</button>`
   }).join('')}</div>
-  ${answered && !t.late && q.note ? `<p class="note">${esc(q.note)}</p>` : ''}
+  ${answered && !late && q.note ? `<p class="note">${esc(q.note)}</p>` : ''}
   ${answered ? `<div class="foot"><div><button class="main" id="next">${last ? 'Посмотреть результат' : 'Дальше'}</button></div></div>` : ''}`)
   on('#home', home)
   on('.opt', el => {
     const y = scrollY
     it.pick = +el.dataset.i
-    if (!t.late) st.done[q.id] = right(q, it.pick)
+    if (!late) st.done[q.id] = right(q, it.pick)
     save(); question(); scrollTo(0, y)
-    app.querySelector(t.late ? '.opt.sel' : '.opt.ok').scrollIntoView({ block: 'nearest' }) // верный ответ не прячется под кнопкой
+    app.querySelector(late ? '.opt.sel' : '.opt.ok').scrollIntoView({ block: 'nearest' }) // верный ответ не прячется под кнопкой
   })
   on('#next', () => { if (last) return result(); t.pos++; save(); question() })
 }
 
 function result() {
-  const items = st.test.items.map(it => ({ ...it, q: byId[it.id] }))
+  const items = st.tests[st.cur].items.map(it => ({ ...it, q: byId[it.id] }))
   const good = items.filter(it => right(it.q, it.pick)), bad = items.filter(it => !right(it.q, it.pick))
   // в режиме «в конце» пояснения к спорным вопросам по ходу не показывались
-  const moot = st.test.late ? good.filter(it => it.q.note) : []
+  const moot = st.late ? good.filter(it => it.q.note) : []
   for (const it of items) st.done[it.id] = right(it.q, it.pick)
   const pct = Math.round(good.length / items.length * 100)
-  st.history = [...st.history, pct].slice(-20); st.test = null; save()
+  st.history = [...st.history, pct].slice(-20); delete st.tests[st.cur]; save()
   show(`<p class="big">${pct}%</p><p class="sub">Верно ${good.length} из ${items.length}</p>
   <div class="card" style="margin-top:20px">${sections.map((s, i) => {
     const all = items.filter(it => it.q.s === i)
@@ -181,10 +171,10 @@ function result() {
   }).join('')}</div>
   ${bad.length ? `<h3>Ошибки</h3>${bad.map(({ q, pick }) => `<div class="card err"><b>${esc(q.q)}</b><p class="r">Твой ответ: ${esc(q.o[pick])}</p><p class="g">Верно: ${esc(q.o[q.a])}</p>${q.note ? `<p class="note">${esc(q.note)}</p>` : ''}</div>`).join('')}` : ''}
   ${moot.length ? `<h3>Спорные вопросы</h3>${moot.map(({ q }) => `<div class="card err"><b>${esc(q.q)}</b><p class="note">${esc(q.note)}</p></div>`).join('')}` : ''}
-  <button class="second" id="home">На главную</button>
-  <div class="foot"><div><button class="main" id="again">${bad.length ? `Повторить эти ошибки (${bad.length})` : 'Новый тест'}</button></div></div>`)
+  ${bad.length ? '<button class="second" id="home">На главную</button>' : ''}
+  <div class="foot"><div><button class="main" id="again">${bad.length ? `Повторить эти ошибки (${bad.length})` : 'На главную'}</button></div></div>`)
   on('#home', home)
-  on('#again', () => bad.length ? start(bad.map(b => b.q)) : startNew())
+  on('#again', () => bad.length ? start('fix', bad.map(b => b.q)) : home())
 }
 
 home()
